@@ -989,6 +989,12 @@ Function IIf2(flag)
   If flag Then IIf2 = " (stopped early)" Else IIf2 = ""
 End Function
 
+' ---- running from inside a zip (Windows opens it from a temp folder): the lists / logs folders do not exist there ----
+If InStr(LCase(ScriptDir()), ".zip") > 0 Or InStr(LCase(ScriptDir()), "\appdata\local\temp") > 0 Then
+  MsgBox "This script is running from inside a zip file (a temporary folder)." & vbCrLf & vbCrLf & "Right-click the zip > Extract All, move the script to your SAP-scripts folder (next to the lists folder) and run it from there." & vbCrLf & vbCrLf & "Now running from: " & ScriptDir(), 48, "Add plants"
+  WScript.Quit 1
+End If
+
 ' ---- only one copy may run: several copies pressing the same SAP window at once make everything fail ----
 If InstancesRunning() > 1 Then
   Log "STOPPED: another copy of this script is already running."
