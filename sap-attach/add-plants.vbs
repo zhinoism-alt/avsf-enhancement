@@ -914,19 +914,23 @@ Function DoVendorWork(lifnr, cc, ekorg, plant, ByRef msg)
   scr = ScreenNo()
   If Not Press("wnd[0]/tbar[1]/btn[18]") Then msg = gErr: Exit Function
   WaitIdle 20
-  Trace "after toolbar button 18 (window title: " & TitleText() & ")"
-  If Not WaitPlantPopup(6, why) Then
+  Trace "after toolbar button 18 = Different Data (window title: " & TitleText() & ")"
+  If Not WaitPlantPopup(10, why) Then
     If Not Find("wnd[1]") Is Nothing Then msg = why: Exit Function
-    Trace "no popup yet: pressing toolbar button 5"
-    If Not Press("wnd[0]/tbar[1]/btn[5]") Then msg = gErr: Exit Function
+    Trace "no popup yet: trying menu Extras > Different Data"
+    Err.Clear
+    On Error Resume Next
+    session.findById("wnd[0]/mbar/menu[3]/menu[8]").select
+    If Err.Number <> 0 Then Trace "   menu did not work: " & Err.Description
+    Err.Clear
+    On Error GoTo 0
+    WaitIdle 20
     If Not WaitPlantPopup(15, why) Then
       If Not Find("wnd[1]") Is Nothing Then msg = why: Exit Function
-      Trace "still no popup: trying the button named 'Different Data'"
-      If Not PressByText("different data") Then
-        msg = "the plant popup did not open: button 5 did nothing and no 'Different Data' button was found (window title: " & TitleText() & ", status bar: " & StatusText() & ")"
-        Exit Function
-      End If
-      If Not WaitPlantPopup(40, why) Then msg = why: Exit Function
+      Trace "still no popup: sending Shift+F6 to the window"
+      SendKey "wnd[0]", 18
+      WaitIdle 20
+      If Not WaitPlantPopup(25, why) Then msg = "the plant popup did not open after Different Data (button, menu and Shift+F6). " & why: Exit Function
     End If
   End If
   Trace "plant popup is open"
