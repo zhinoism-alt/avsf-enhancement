@@ -91,3 +91,20 @@ name (searched in `attachments`, then the base folder, then next to the script) 
   Filter the Status column for anything not OK.
 - `logs\attach-results-history.csv` keeps all runs appended, and the same table is printed at the end of `attach-log.txt`
   under `RESULT LIST`. The final popup shows the counts (ok / failed / skipped / not run).
+
+## add-plants.vbs: add plants to vendors (XK02, Purchasing data)
+
+Built from a recording. Excel list (first sheet, header in row 1), **one plant per row**:
+`Vendor # | Company Code | Purchasing Org | Plant` (see `examples\add-plants example.xlsx`; the columns are found by
+their header names, otherwise columns A-D in that order). Put it in `lists\` as `Add Plants.xlsx` (or change
+`VENDOR_FILE` at the top).
+
+For each row the script opens XK02, ticks ONLY the Purchasing data view, enters the purchasing org, goes to the
+plant popup, adds the plant and saves. A repeated row (same vendor / company code / purchasing org / plant) is skipped,
+and a row already done today is skipped (`logs\add-plants-done.txt`).
+
+Results: `logs\plants-results-<date-time>.csv` (OK / FAILED / SKIPPED / NOT RUN / DRY RUN OK per row, with SAP's own
+message), `logs\plants-results-history.csv` and `logs\add-plants-log.txt` (with seconds per step).
+
+First use: `CHECK_ONLY = True`, then `DRY_RUN = True` with `MAX_VENDORS = 1` (opens the plant popup, adds nothing),
+then one real row, then the whole list.
