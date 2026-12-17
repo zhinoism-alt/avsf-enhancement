@@ -76,7 +76,38 @@ Function FindListFile(p)
       Exit Function
     End If
   Next
+  ' not found under that name: when there is exactly ONE Excel file in lists\ / the base folder / the script folder, use it
+  Dim all, one
+  all = XlsxFiles()
+  one = Split(all, "|")
+  If all <> "" And UBound(one) = 0 Then
+    FindListFile = one(0)
+    Exit Function
+  End If
   FindListFile = c(0)
+End Function
+
+' full paths of the .xlsx files (not Excel's ~$ temp files) in lists\, the base folder and the script folder, separated by |
+Function XlsxFiles()
+  Dim f, dirs, i, fl, file, res, seen
+  Set f = FsoGet()
+  Set seen = CreateObject("Scripting.Dictionary")
+  dirs = Array(BaseDir() & "\lists", BaseDir(), ScriptDir())
+  res = ""
+  For i = 0 To UBound(dirs)
+    If f.FolderExists(dirs(i)) Then
+      For Each file In f.GetFolder(dirs(i)).Files
+        If LCase(f.GetExtensionName(file.Name)) = "xlsx" And Left(file.Name, 2) <> "~$" Then
+          If Not seen.Exists(LCase(file.Path)) Then
+            seen(LCase(file.Path)) = True
+            If res <> "" Then res = res & "|"
+            res = res & file.Path
+          End If
+        End If
+      Next
+    End If
+  Next
+  XlsxFiles = res
 End Function
 
 ' folder for the log and the done list (created when missing; falls back to the script folder)
@@ -301,6 +332,17 @@ Sub ClosePopups()
   Next
 End Sub
 
+' lists the Excel files that were found, to help when the name does not match
+Function XlsxHint()
+  Dim all
+  all = XlsxFiles()
+  If all = "" Then
+    XlsxHint = vbCrLf & "  (no .xlsx file was found in the lists folder, the base folder or the script folder)"
+  Else
+    XlsxHint = vbCrLf & "  Excel files found: " & Replace(all, "|", vbCrLf & "    ")
+  End If
+End Function
+
 ' ---- start-up check: tells the user in plain words what to fix before anything touches SAP ----
 Function Preflight()
   Dim problems, xl, tf, usr, lng, sysName, clientNo, cnt, wtxt, bad
@@ -331,7 +373,7 @@ Function Preflight()
 
   ' 3. the vendor list
   If Not fso.FileExists(VENDOR_FILE) Then
-    problems = problems & vbCrLf & "- The vendor Excel file was not found: " & VENDOR_FILE & vbCrLf & "  Put it in the ""lists"" folder (or next to the script) with that name, or change VENDOR_FILE at the top of the script."
+    problems = problems & vbCrLf & "- The vendor Excel file was not found: " & VENDOR_FILE & vbCrLf & "  Put it in the ""lists"" folder (or next to the script) with that name, or change VENDOR_FILE at the top of the script." & XlsxHint()
   End If
 
   ' 4. SAP GUI, scripting, logon, language
@@ -962,7 +1004,7 @@ If pfProblems <> "" Then
   MsgBox "The script cannot start yet. Please fix:" & vbCrLf & pfProblems, 48, "Add plants"
   WScript.Quit 1
 End If
-Log "Start-up check passed: " & gSapInfo
+Log "Start-up check passed: " & gSapInfo & " | list: " & VENDOR_FILE
 If CHECK_ONLY Then
   CheckOnlyReport
   WScript.Quit 0
