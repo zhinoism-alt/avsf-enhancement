@@ -646,6 +646,57 @@ Function WaitPlantPopup(seconds, ByRef why)
   why = "the plant popup did not appear within " & seconds & " s (window title: " & TitleText() & ", status bar: " & StatusText() & ")"
 End Function
 
+' writes the buttons of the application toolbar (id, text, tooltip) to the log, to see what is on the screen
+Sub DumpAppToolbar()
+  Dim bar, i, n, b
+  On Error Resume Next
+  Set bar = session.findById("wnd[0]/tbar[1]")
+  n = bar.Children.Count
+  If Err.Number <> 0 Then
+    Trace "could not read the application toolbar: " & Err.Description
+    Err.Clear
+    On Error GoTo 0
+    Exit Sub
+  End If
+  For i = 0 To n - 1
+    Set b = bar.Children(CLng(i))
+    Trace "   toolbar button: " & b.Id & "  text=[" & b.Text & "]  tooltip=[" & b.Tooltip & "]"
+    Err.Clear
+  Next
+  Err.Clear
+  On Error GoTo 0
+End Sub
+
+' presses the application toolbar button whose text or tooltip contains "what" (True when pressed)
+Function PressByText(what)
+  Dim bar, i, n, b, t
+  PressByText = False
+  On Error Resume Next
+  Set bar = session.findById("wnd[0]/tbar[1]")
+  n = bar.Children.Count
+  If Err.Number <> 0 Then
+    Err.Clear
+    On Error GoTo 0
+    Exit Function
+  End If
+  For i = 0 To n - 1
+    Set b = bar.Children(CLng(i))
+    t = LCase(b.Text & " " & b.Tooltip)
+    If Err.Number <> 0 Then
+      Err.Clear
+      t = ""
+    End If
+    If InStr(t, LCase(what)) > 0 Then
+      b.press
+      If Err.Number = 0 Then PressByText = True
+      Err.Clear
+      Exit For
+    End If
+  Next
+  Err.Clear
+  On Error GoTo 0
+End Function
+
 ' waits until SAP is no longer busy (bounded)
 Sub WaitIdle(seconds)
   Dim t0, b
@@ -856,6 +907,7 @@ Function DoVendorWork(lifnr, cc, ekorg, plant, ByRef msg)
   If Not ready Then msg = "the purchasing data screen did not open within " & WAIT_SECS & " s (window title: " & TitleText() & ")": Exit Function
   WaitIdle 20
   Trace "purchasing data screen is open (" & TitleText() & ")"
+  DumpAppToolbar
 
   ' 3. toolbar button 18. Then SAP either asks a question first and shows the plant popup (the recording pressed the
   '    question's first button), or toolbar button 5 is needed to open the plant popup.
@@ -867,7 +919,15 @@ Function DoVendorWork(lifnr, cc, ekorg, plant, ByRef msg)
     If Not Find("wnd[1]") Is Nothing Then msg = why: Exit Function
     Trace "no popup yet: pressing toolbar button 5"
     If Not Press("wnd[0]/tbar[1]/btn[5]") Then msg = gErr: Exit Function
-    If Not WaitPlantPopup(40, why) Then msg = why: Exit Function
+    If Not WaitPlantPopup(15, why) Then
+      If Not Find("wnd[1]") Is Nothing Then msg = why: Exit Function
+      Trace "still no popup: trying the button named 'Different Data'"
+      If Not PressByText("different data") Then
+        msg = "the plant popup did not open: button 5 did nothing and no 'Different Data' button was found (window title: " & TitleText() & ", status bar: " & StatusText() & ")"
+        Exit Function
+      End If
+      If Not WaitPlantPopup(40, why) Then msg = why: Exit Function
+    End If
   End If
   Trace "plant popup is open"
 
