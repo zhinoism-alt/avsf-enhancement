@@ -10,6 +10,7 @@ Option Explicit
 
 ' ===== Settings =====
 Dim LOG_FOLDER
+Dim EXISTS_WORDS
 Dim VENDOR_FILE, TCODE, DEFAULT_CC, DRY_RUN, CHECK_ONLY, START_ROW, MAX_VENDORS, MAX_FAILS_IN_ROW, WAIT_SECS, SKIP_DONE
 VENDOR_FILE = "Add Plants.xlsx"   ' Excel list: searched in the "lists" folder, then next to the script; or give a full path
 TCODE = "XK02"            ' transaction used to add the plants
@@ -22,6 +23,7 @@ MAX_VENDORS = 0           ' 0 = every row in the Excel file; use 1 to test with 
 MAX_FAILS_IN_ROW = 3      ' stop after this many failures in a row
 SKIP_DONE = True          ' skip a row already completed TODAY (same vendor, company code, purchasing org and plant); a new day runs again
 WAIT_SECS = 120           ' how long to wait for slow SAP screens
+EXISTS_WORDS = "exist,already,duplicate"   ' a SAP message with one of these words means "the plant is already there": the popups are closed (X) and the script goes on to the next row
 ' ====================
 
 VENDOR_FILE = FindListFile(VENDOR_FILE)
@@ -107,13 +109,14 @@ Const PURCH_CHECK = "wnd[0]/usr/chkRF02K-D0310"   ' view "Purchasing data"
 Const PLANT_POPUP_CHK = "wnd[1]/usr/chkWRF02K-HINZE"
 Const PLANT_TABLE = "wnd[1]/usr/tblSAPMF02KTCTRL_ABWEICHUNGEN/ctxtWRF02K-WERKS[0,0]"
 
-Dim fso, session, application, connection, SapGuiAuto, logPath, doneFile, gErr, runLabel, gSapInfo, logDir, resultsFile, historyFile, resultLines, gStuck
+Dim fso, session, application, connection, SapGuiAuto, logPath, doneFile, gErr, runLabel, gSapInfo, logDir, resultsFile, historyFile, resultLines, gStuck, gAlready
 Set fso = CreateObject("Scripting.FileSystemObject")
 logDir = ResolveLogDir(LOG_FOLDER)
 logPath = fso.BuildPath(logDir, "add-plants-log.txt")
 doneFile = fso.BuildPath(logDir, "add-plants-done.txt")
 gErr = ""
 gStuck = False
+gAlready = False
 
 Sub Log(msg)
   Dim f
@@ -545,6 +548,62 @@ Function PopupMessage(n)
   PopupMessage = Trim(s)
 End Function
 
+' does this SAP text mean "the plant already exists"?
+Function LooksLikeExists(txt)
+  Dim w, i
+  LooksLikeExists = False
+  w = Split(LCase(EXISTS_WORDS), ",")
+  For i = 0 To UBound(w)
+    If Trim(w(i)) <> "" Then
+      If InStr(LCase(txt), Trim(w(i))) > 0 Then LooksLikeExists = True
+    End If
+  Next
+End Function
+
+' a question we must never answer "Yes" to
+Function LooksRisky(txt)
+  Dim t
+  t = LCase(txt)
+  LooksRisky = (InStr(t, "log off") > 0 Or InStr(t, "logoff") > 0 Or InStr(t, "exit") > 0 Or InStr(t, "delete") > 0 Or InStr(t, "discard") > 0 Or InStr(t, "lost") > 0 Or InStr(t, "cancel") > 0)
+End Function
+
+' the plant already exists: close the popups with X (nothing is saved) and report it
+Function MarkExists(txt, plant, ByRef msg)
+  ClosePopups
+  gAlready = True
+  msg = "plant " & plant & " already exists for this vendor / purchasing org (SAP: " & txt & ")"
+  MarkExists = True
+End Function
+
+' waits for the plant popup. SAP may first ask a question (the recording pressed its first button, "Yes").
+Function WaitPlantPopup(seconds, ByRef why)
+  Dim t0, txt, answered
+  WaitPlantPopup = False
+  why = ""
+  answered = False
+  t0 = Timer
+  Do While Timer - t0 < seconds
+    If Not Find(PLANT_POPUP_CHK) Is Nothing Then
+      WaitPlantPopup = True
+      Exit Function
+    End If
+    If Not Find("wnd[1]") Is Nothing Then
+      txt = PopupTitle(1) & " - " & PopupMessage(1)
+      If Not Find("wnd[1]/usr/btnSPOP-OPTION1") Is Nothing And Not answered And Not LooksRisky(txt) Then
+        Trace "SAP asks: " & txt & "  (pressing the first button, as in the recording)"
+        answered = True
+        Press "wnd[1]/usr/btnSPOP-OPTION1"
+        WaitIdle 20
+      Else
+        why = "unexpected popup: " & txt
+        Exit Function
+      End If
+    End If
+    WScript.Sleep 400
+  Loop
+  why = "the plant popup did not appear within " & seconds & " s (window title: " & TitleText() & ", status bar: " & StatusText() & ")"
+End Function
+
 ' waits until SAP is no longer busy (bounded)
 Sub WaitIdle(seconds)
   Dim t0, b
@@ -704,8 +763,9 @@ End Sub
 
 ' the real work for one row; True when the plant was added (or, in dry run, when the plant popup opened)
 Function DoVendorWork(lifnr, cc, ekorg, plant, ByRef msg)
-  Dim t, ready, title, scr, initScreen, i, st, stText, readBack
+  Dim t, ready, title, scr, initScreen, i, st, stText, readBack, why, txt
   DoVendorWork = False
+  gAlready = False
   msg = ""
   gT0 = Timer: gTLast = Timer
   If Find("wnd[0]") Is Nothing Then WScript.Sleep 5000
@@ -755,16 +815,17 @@ Function DoVendorWork(lifnr, cc, ekorg, plant, ByRef msg)
   WaitIdle 20
   Trace "purchasing data screen is open (" & TitleText() & ")"
 
-  ' 3. the two toolbar buttons of the recording: button 18, then button 5 opens the plant popup
+  ' 3. toolbar button 18. Then SAP either asks a question first and shows the plant popup (the recording pressed the
+  '    question's first button), or toolbar button 5 is needed to open the plant popup.
   scr = ScreenNo()
   If Not Press("wnd[0]/tbar[1]/btn[18]") Then msg = gErr: Exit Function
-  WaitScreenChange scr, 20
   WaitIdle 20
   Trace "after toolbar button 18 (window title: " & TitleText() & ")"
-  If Not Press("wnd[0]/tbar[1]/btn[5]") Then msg = gErr: Exit Function
-  If WaitFor(PLANT_POPUP_CHK, 40) Is Nothing Then
-    msg = "the plant popup did not appear (window title: " & TitleText() & ", status bar: " & StatusText() & ")"
-    Exit Function
+  If Not WaitPlantPopup(6, why) Then
+    If Not Find("wnd[1]") Is Nothing Then msg = why: Exit Function
+    Trace "no popup yet: pressing toolbar button 5"
+    If Not Press("wnd[0]/tbar[1]/btn[5]") Then msg = gErr: Exit Function
+    If Not WaitPlantPopup(40, why) Then msg = why: Exit Function
   End If
   Trace "plant popup is open"
 
@@ -792,26 +853,58 @@ Function DoVendorWork(lifnr, cc, ekorg, plant, ByRef msg)
   If Not Press("wnd[1]/tbar[0]/btn[0]") Then msg = gErr: Exit Function
   t = Timer
   Do While Timer - t < 30
+    If Not Find("wnd[2]") Is Nothing Then
+      txt = PopupTitle(2) & " - " & PopupMessage(2)
+      If LooksLikeExists(txt) Then
+        Trace "SAP says: " & txt & "  -> closing the popups with X and going on"
+        DoVendorWork = MarkExists(txt, plant, msg)
+      Else
+        msg = "SAP popup after adding the plant: " & txt
+      End If
+      Exit Function
+    End If
     If Find("wnd[1]") Is Nothing Then Exit Do
     If StatusError() <> "" Then
-      msg = "SAP message in the plant popup: " & StatusError()
+      txt = StatusError()
+      If LooksLikeExists(txt) Then
+        DoVendorWork = MarkExists(txt, plant, msg)
+      Else
+        msg = "SAP message in the plant popup: " & txt
+      End If
       Exit Function
     End If
     WScript.Sleep 500
   Loop
   If Not Find("wnd[1]") Is Nothing Then msg = "the plant popup did not close: " & PopupMessage(1) & " (status bar: " & StatusText() & ")": Exit Function
-  If StatusError() <> "" Then msg = "SAP message: " & StatusError(): Exit Function
+  If StatusError() <> "" Then
+    txt = StatusError()
+    If LooksLikeExists(txt) Then DoVendorWork = MarkExists(txt, plant, msg) Else msg = "SAP message: " & txt
+    Exit Function
+  End If
   WaitIdle 20
 
-  ' 5. the two Enter presses of the recording, checking for errors and questions after each
-  For i = 1 To 2
+  ' 5. the Enter presses of the recordings (two or three), checking for errors and questions after each
+  For i = 1 To 3
     If Not SendKey("wnd[0]", 0) Then msg = gErr: Exit Function
     WaitIdle 20
     If Not Find("wnd[1]") Is Nothing Then
-      msg = "unexpected popup after Enter " & i & ": " & PopupTitle(1) & " - " & PopupMessage(1)
+      txt = PopupTitle(1) & " - " & PopupMessage(1)
+      If LooksLikeExists(txt) Then
+        DoVendorWork = MarkExists(txt, plant, msg)
+      Else
+        msg = "unexpected popup after Enter " & i & ": " & txt
+      End If
       Exit Function
     End If
-    If StatusError() <> "" Then msg = "SAP message after Enter " & i & ": " & StatusError(): Exit Function
+    If StatusError() <> "" Then
+      txt = StatusError()
+      If LooksLikeExists(txt) Then
+        DoVendorWork = MarkExists(txt, plant, msg)
+      Else
+        msg = "SAP message after Enter " & i & ": " & txt
+      End If
+      Exit Function
+    End If
     Trace "after Enter " & i & " (window title: " & TitleText() & ", status bar: " & StatusText() & ")"
   Next
 
@@ -846,6 +939,10 @@ Function DoVendor(lifnr, cc, ekorg, plant, ByRef msg)
   LeaveVendor
 End Function
 
+Function IIfStatus()
+  If gAlready Then IIfStatus = "ALREADY EXISTS" Else IIfStatus = "OK"
+End Function
+
 Function IIf2(flag)
   If flag Then IIf2 = " (stopped early)" Else IIf2 = ""
 End Function
@@ -872,8 +969,8 @@ If CHECK_ONLY Then
 End If
 session.findById("wnd[0]").maximize
 
-Dim vendors, k, done, okCount, failCount, fails, msg, started, stoppedEarly, doneDict, doneKey, skipped, tsf, parts, vp, failList, occ, occKey, processed, stampNow, histHeader, notRun
-done = 0: okCount = 0: failCount = 0: fails = 0: stoppedEarly = False: failList = ""
+Dim vendors, k, done, okCount, failCount, fails, msg, started, stoppedEarly, doneDict, doneKey, skipped, tsf, parts, vp, failList, occ, occKey, processed, stampNow, histHeader, notRun, existsCount
+existsCount = 0: done = 0: okCount = 0: failCount = 0: fails = 0: stoppedEarly = False: failList = ""
 Set doneDict = CreateObject("Scripting.Dictionary")
 skipped = 0
 If SKIP_DONE And fso.FileExists(doneFile) Then
@@ -929,13 +1026,13 @@ For Each k In vendors.Keys
       started = Timer
       msg = ""
       If DoVendor(vp(0), vp(1), vp(2), vp(3), msg) Then
-        okCount = okCount + 1
+        If gAlready Then existsCount = existsCount + 1 Else okCount = okCount + 1
         fails = 0
-        Log "row " & k & "  vendor " & vp(0) & "  OK   " & IIfCC(vp(1)) & " purchasing org " & vp(2) & ", plant " & vp(3) & "  " & msg & "  (" & Int(Timer - started) & " s)"
+        Log "row " & k & "  vendor " & vp(0) & "  " & IIfStatus() & "   " & IIfCC(vp(1)) & " purchasing org " & vp(2) & ", plant " & vp(3) & "  " & msg & "  (" & Int(Timer - started) & " s)"
         If DRY_RUN Then
           AddResult k, vp(0), vp(1), vp(2), vp(3), "DRY RUN OK", msg, Int(Timer - started)
         Else
-          AddResult k, vp(0), vp(1), vp(2), vp(3), "OK", msg, Int(Timer - started)
+          AddResult k, vp(0), vp(1), vp(2), vp(3), IIfStatus(), msg, Int(Timer - started)
           Set tsf = fso.OpenTextFile(doneFile, 8, True)
           tsf.WriteLine doneKey & "|" & Now
           tsf.Close
@@ -978,9 +1075,9 @@ For Each k In vendors.Keys
 Next
 
 Log "RESULT LIST (" & runLabel & "):" & vbCrLf & Pad("STATUS", 10) & Pad("ROW", 8) & Pad("VENDOR", 12) & Pad("COMPANY", 9) & Pad("PORG", 7) & Pad("PLANT", 7) & "MESSAGE" & resultLines
-Log "===== finished: " & okCount & " ok, " & failCount & " failed, " & skipped & " skipped, " & notRun & " not run" & IIf2(stoppedEarly) & " ====="
+Log "===== finished: " & okCount & " ok, " & existsCount & " already existed, " & failCount & " failed, " & skipped & " skipped, " & notRun & " not run" & IIf2(stoppedEarly) & " ====="
 Dim summary, icon
-summary = runLabel & " finished." & vbCrLf & okCount & " ok, " & failCount & " failed, " & skipped & " skipped, " & notRun & " not run" & IIf2(stoppedEarly) & "."
+summary = runLabel & " finished." & vbCrLf & okCount & " ok, " & existsCount & " already existed (skipped), " & failCount & " failed, " & skipped & " skipped, " & notRun & " not run" & IIf2(stoppedEarly) & "."
 icon = 64
 If failCount > 0 Or stoppedEarly Then
   If failList <> "" Then summary = summary & vbCrLf & vbCrLf & "PROBLEMS - please check:" & failList

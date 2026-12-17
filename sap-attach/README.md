@@ -108,3 +108,9 @@ message), `logs\plants-results-history.csv` and `logs\add-plants-log.txt` (with 
 
 First use: `CHECK_ONLY = True`, then `DRY_RUN = True` with `MAX_VENDORS = 1` (opens the plant popup, adds nothing),
 then one real row, then the whole list.
+
+**Plant already exists:** when SAP answers with a message containing "exist", "already" or "duplicate" (setting
+`EXISTS_WORDS`), the popups are closed with X, nothing is saved and the row is reported as `ALREADY EXISTS` (it does not
+count as a failure); the script goes on to the next row. If SAP first asks a question after toolbar button 18 (as in the
+second recording) the script presses its first button, logs the question, and never does that for questions that
+mention exit, delete, discard, lost, log off or cancel.
